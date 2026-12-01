@@ -15,17 +15,9 @@ const port = Number(env.POSTGRES_PORT ?? 5432);
 /** Where the API itself reaches Postgres (the WebSocket proxy connects here too). */
 export const pgAddress = { host, port };
 
-// Unnamed statements only. Bun's SQL (1.3.x) mixes up its named prepared statements when a burst of
-// queries shares a pool (the dashboard's ~30 parallel requests on load are enough): "bind message
-// supplies 2 parameters, but prepared statement … requires 0", then "Failed to read data", and the
-// pool wedges for good, so every later query (auth, email, cron, hosting) hangs until a restart.
-// Without named statements the same burst runs clean. Every pool here must pass this.
-const NO_PREPARE = { prepare: false } as const;
-
 /** A superuser connection pool to one database on the shared server. */
 export const connect = (database: string, max: number, idleTimeout?: number) =>
   new SQL({
-    ...NO_PREPARE,
     hostname: host,
     port,
     username: env.POSTGRES_USER ?? "mybase",
@@ -37,7 +29,7 @@ export const connect = (database: string, max: number, idleTimeout?: number) =>
 
 /** A pool on `database` as some other login role (project-db.ts: the unprivileged internal roles). */
 export const connectAs = (database: string, username: string, password: string, max: number, idleTimeout?: number) =>
-  new SQL({ ...NO_PREPARE, hostname: host, port, username, password, database, max, idleTimeout });
+  new SQL({ hostname: host, port, username, password, database, max, idleTimeout });
 
 export const sql = connect("postgres", 4);
 

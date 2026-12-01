@@ -7,7 +7,7 @@
 
 # Set automatically by BuildKit. The legacy builder needs --build-arg BUILDPLATFORM=linux/amd64 (or arm64).
 ARG BUILDPLATFORM
-FROM --platform=$BUILDPLATFORM oven/bun:1.3-alpine AS build
+FROM --platform=$BUILDPLATFORM oven/bun:1.4-alpine AS build
 WORKDIR /src
 
 # Manifests first so the dependency layer is cached across source changes.
@@ -30,7 +30,7 @@ RUN bun run --cwd apps/dashboard build \
  && bun build packages/sdk/src/captcha-widget.ts --target browser --format iife --minify --outfile dist/captcha.js \
  && bun build apps/dashboard/src/email-render/frame.ts --target browser --format iife --minify-whitespace --minify-identifiers --define 'process.env.NODE_ENV="production"' --outfile dist/email-render.js
 
-FROM oven/bun:1.3-alpine
+FROM oven/bun:1.4-alpine
 WORKDIR /app
 COPY --from=build /src/dist/api.js ./api.js
 COPY --from=build /src/dist/migrate.js ./migrate.js
