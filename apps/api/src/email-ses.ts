@@ -70,6 +70,9 @@ export async function serverStatus(refresh = false): Promise<EmailServerStatus> 
   if (!client) {
     return { configured: false, region: null, eventsReady: false, error: null, sandbox: null, sendingEnabled: null, quota: null };
   }
+  // A refresh (`mybase server email`, the dashboard) right after fixing the IAM policy shouldn't
+  // wait for the 10-minute retry: try the pipeline again now.
+  if (refresh && !(queueUrl !== null && topicReady) && readyCallback) await retrySetUpNow();
   const a = await sesAccount(refresh);
   const q = a?.SendQuota;
   return {
@@ -84,10 +87,28 @@ export async function serverStatus(refresh = false): Promise<EmailServerStatus> 
 }
 
 let setupTimer: ReturnType<typeof setTimeout> | null = null;
+let readyCallback: ((queueUrl: string) => void) | null = null;
+let setupRunning: Promise<void> | null = null;
+let stopped = false;
+const SETUP_WAIT_MS = 20_000;
+
+/** Runs the pipeline setup now (or joins the one running), waiting at most 20 s for it. */
+async function retrySetUpNow() {
+  if (!setupRunning) {
+    if (setupTimer) clearTimeout(setupTimer);
+    setupTimer = null;
+    setupRunning = setUpEvents(readyCallback!).finally(() => {
+      setupRunning = null;
+    });
+  }
+  await Promise.race([setupRunning, Bun.sleep(SETUP_WAIT_MS)]);
+}
 
 /** Makes the SNS/SQS/configuration-set pipeline; retries until it works. `onReady` starts the poller. */
 export async function setUpEvents(onReady: (queueUrl: string) => void): Promise<void> {
   if (!client) return;
+  stopped = false;
+  readyCallback = onReady;
   try {
     const res = await client.ensureResources();
     queueUrl = res.queueUrl;
@@ -95,11 +116,11 @@ export async function setUpEvents(onReady: (queueUrl: string) => void): Promise<
     // The queue works either way (a grant added by hand still delivers), so poll it.
     onReady(res.queueUrl);
     if (res.topicPolicyError) {
-      lastError = `event pipeline: SES can't publish to the SNS topic (${res.topicPolicyError}). Update the IAM policy with sns:GetTopicAttributes and sns:SetTopicAttributes (mybase server email prints it)`;
+      lastError = `event pipeline: SES can't publish to the SNS topic (${res.topicPolicyError}). Sending works; delivery events (bounces, complaints, opens) need sns:GetTopicAttributes and sns:SetTopicAttributes in the IAM user's policy (\`mybase server email\` prints the whole policy)`;
       log.warn("email events: couldn't let SES publish to the SNS topic; update the IAM policy (mybase server email prints it). Retrying in 10 minutes", {
         error: res.topicPolicyError,
       });
-      setupTimer = setTimeout(() => void setUpEvents(onReady), RETRY_SETUP_MS);
+      if (!stopped) setupTimer = setTimeout(() => void setUpEvents(onReady), RETRY_SETUP_MS);
       return;
     }
     lastError = null;
@@ -107,12 +128,15 @@ export async function setUpEvents(onReady: (queueUrl: string) => void): Promise<
   } catch (err) {
     lastError = `event pipeline: ${(err as Error).message}`;
     log.warn("email events pipeline setup failed, retrying in 10 minutes", { err });
-    setupTimer = setTimeout(() => void setUpEvents(onReady), RETRY_SETUP_MS);
+    if (!stopped) setupTimer = setTimeout(() => void setUpEvents(onReady), RETRY_SETUP_MS);
   }
 }
 
 export function stopSes() {
   if (setupTimer) clearTimeout(setupTimer);
+  setupTimer = null;
+  readyCallback = null;
+  stopped = true;
 }
 
 /** Records a failure the dashboard should show (e.g. the sender found sending paused). */

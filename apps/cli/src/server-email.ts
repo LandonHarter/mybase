@@ -100,9 +100,25 @@ export async function setupEmailServer(args: string[]) {
   );
   // An older compose.yml doesn't pass MYBASE_SES_* to the API.
   if (await writeCompose(dir, interactive, true)) ui.success("compose.yml updated to this CLI's");
-  const version = await startStack(dir, values);
+  // No image pull: this only changes the API's environment. Pulling here also recreated every
+  // container with a newer image (Postgres included), cutting off the API mid-check.
+  // `mybase server update` is for new images.
+  const version = await startStack(dir, values, false);
   const status = await waitForEmail(localUrl(values));
   if (jsonMode) return print({ dir, version, status }, () => {});
+  if (status && status.quota && !status.eventsReady) {
+    ui.warn(
+      [
+        "Sending works, but delivery events (bounces, complaints, opens, clicks) aren't on yet:",
+        status.error ?? "the SNS → SQS pipeline isn't set up",
+        "",
+        "Replace the IAM user's inline policy with this one (AWS console → IAM → Users → the user → Permissions),",
+        "then run `mybase server email` again (it re-checks at once; the server also retries every 10 minutes):",
+        "",
+        JSON.stringify(SES_IAM_POLICY, null, 2),
+      ].join("\n"),
+    );
+  }
   if (status?.sandbox) {
     ui.warn(
       `SES is in the sandbox in ${region}: email only reaches addresses you verify in SES, 200 a day. Request production access: AWS console → SES (${region}) → Account dashboard → Request production access.`,
@@ -117,18 +133,29 @@ async function waitForEmail(url: string): Promise<EmailServerStatus | null> {
   s.start("Checking the keys with SES and setting up delivery events (SNS → SQS)");
   const deadline = Date.now() + 90_000;
   let last: EmailServerStatus | null = null;
+  let lastFailure: string | null = null;
   for (;;) {
     try {
       last = await api<EmailServerStatus>("/email/status?refresh=1", { url });
+      lastFailure = null;
     } catch (err) {
       const status = (err as CliError).status;
       if (status === 401 || status === 403) {
         s.stop("Can't check: this CLI isn't signed in to the server as admin");
         return null;
       }
-      if (status !== 404) throw err;
-      s.error("The server doesn't support email");
-      throw new CliError("the running mybase image is older than this CLI. Run `mybase server update`, then this command again.");
+      if (status === 404) {
+        s.error("The server doesn't support email");
+        throw new CliError("the running mybase image is older than this CLI. Run `mybase server update`, then this command again.");
+      }
+      // The API (or its database) may still be coming up after the restart: keep asking.
+      lastFailure = (err as Error).message;
+      if (Date.now() > deadline) {
+        s.error("The server didn't answer the email check");
+        throw new CliError(`${lastFailure}\nRun \`mybase server logs api --no-follow\` to see why, then this command again (the keys are saved).`);
+      }
+      await Bun.sleep(3000);
+      continue;
     }
     if (!last.configured) {
       s.error("The API didn't get the keys");
@@ -138,14 +165,20 @@ async function waitForEmail(url: string): Promise<EmailServerStatus | null> {
       s.stop(`SES ${last.region}: ${last.quota.maxPerSecond}/s, ${last.quota.max24Hour} per 24 h${last.sandbox ? " (sandbox)" : ""}; delivery events on`);
       return last;
     }
-    if (Date.now() > deadline) {
-      s.error(last.error ?? "SES didn't answer yet");
-      ui.info(
-        last.quota
-          ? "Sending works. Delivery events need sns:CreateTopic, sns:Subscribe and the sqs:* actions in the IAM policy; mybase retries every 10 minutes."
-          : "Check the keys and the IAM policy (mybase docs email), then run this again.",
-      );
+    // The keys work and only the event pipeline is missing permissions: waiting won't fix that.
+    if (last.quota && last.error?.includes("not authorized")) {
+      s.stop(`SES ${last.region}: ${last.quota.maxPerSecond}/s, ${last.quota.max24Hour} per 24 h${last.sandbox ? " (sandbox)" : ""}; delivery events off`);
       return last;
+    }
+    if (Date.now() > deadline) {
+      if (last.quota) {
+        s.stop(`SES ${last.region}: sending works; delivery events not ready yet`);
+        return last;
+      }
+      s.error(last.error ?? "SES didn't answer yet");
+      throw new CliError(
+        `SES didn't accept the keys${last.error ? `: ${last.error}` : ""}.\nCheck the access key, the region, and the IAM policy (mybase docs email), then run this again.`,
+      );
     }
     await Bun.sleep(3000);
   }

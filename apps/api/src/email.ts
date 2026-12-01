@@ -224,41 +224,72 @@ export async function addDomain(project: string, raw: unknown, log: Logger): Pro
   const created = existing === null;
   const previousMailFrom = existing?.MailFromAttributes?.MailFromDomain || null;
   const identity = existing ?? (await aws("domain setup", () => ses().createIdentity(domain)));
-  await aws("MAIL FROM setup", () => ses().setMailFrom(domain, `${MAIL_FROM_LABEL}.${domain}`));
-  const tokens = identity.DkimAttributes?.Tokens ?? [];
-  if (!tokens.length) throw new UpstreamError("SES returned no DKIM tokens for this domain");
-  let records = domainRecords(domain, tokens, region);
 
+  // From here on, a failure undoes what this call made: an identity left behind would sit
+  // unverified in SES, and the next try would adopt it (and never delete it).
   const cf = dnsClient();
-  let dns: EmailDomain["dns"] = "manual";
-  let zoneId: string | null = null;
-  let recordIds: string[] = [];
-  let error: string | null = null;
-  if (cf) {
-    const applied = await applyDns(domain, records, cf);
-    records = applied.records;
-    zoneId = applied.zoneId;
-    recordIds = applied.recordIds;
-    error = applied.error;
-    if (applied.zoneId) dns = "cloudflare";
+  let applied: Awaited<ReturnType<typeof applyDns>> | null = null;
+  try {
+    await aws("MAIL FROM setup", () => ses().setMailFrom(domain, `${MAIL_FROM_LABEL}.${domain}`));
+    const tokens = identity.DkimAttributes?.Tokens ?? [];
+    if (!tokens.length) throw new UpstreamError("SES returned no DKIM tokens for this domain");
+    let records = domainRecords(domain, tokens, region);
+
+    let dns: EmailDomain["dns"] = "manual";
+    let error: string | null = null;
+    if (cf) {
+      applied = await applyDns(domain, records, cf);
+      records = applied.records;
+      error = applied.error;
+      if (applied.zoneId) dns = "cloudflare";
+    }
+    const status = identity.VerifiedForSendingStatus ? "verified" : "pending";
+    const [row]: DomainRow[] = await sql`
+      insert into mybase.email_domains (domain, project, status, dns, records, zone_id, record_ids, error, checked_at, verified_at,
+        created_identity, previous_mail_from)
+      values (${domain}, ${project}, ${status}, ${dns}, ${JSON.stringify(records)}::text::jsonb, ${applied?.zoneId ?? null},
+        ${JSON.stringify(applied?.recordIds ?? [])}::text::jsonb, ${error}, now(), ${status === "verified" ? new Date() : null}, ${created}, ${previousMailFrom})
+      returning *`;
+    log.info("email domain added", { domain, dns, records: applied?.recordIds.length ?? 0, adopted: !created });
+    audit({ action: "email.domain.added", project, target: domain });
+    return toDomain(row!, identity);
+  } catch (err) {
+    if (created) await ses().deleteIdentity(domain).catch((e: unknown) => log.warn("email domain: couldn't undo the SES identity", { err: e, domain }));
+    else if (previousMailFrom !== `${MAIL_FROM_LABEL}.${domain}`) await ses().setMailFrom(domain, previousMailFrom).catch(() => {});
+    if (cf && applied?.zoneId && applied.recordIds.length) {
+      await removeDns(applied.zoneId, applied.recordIds, applied.records, cf).catch((e: unknown) => log.warn("email dns cleanup failed", { err: e, domain }));
+    }
+    throw err;
   }
-  const status = identity.VerifiedForSendingStatus ? "verified" : "pending";
-  const [row]: DomainRow[] = await sql`
-    insert into mybase.email_domains (domain, project, status, dns, records, zone_id, record_ids, error, checked_at, verified_at,
-      created_identity, previous_mail_from)
-    values (${domain}, ${project}, ${status}, ${dns}, ${JSON.stringify(records)}::text::jsonb, ${zoneId},
-      ${JSON.stringify(recordIds)}::text::jsonb, ${error}, now(), ${status === "verified" ? new Date() : null}, ${created}, ${previousMailFrom})
-    returning *`;
-  log.info("email domain added", { domain, dns, records: recordIds.length, adopted: !created });
-  audit({ action: "email.domain.added", project, target: domain });
-  return toDomain(row!, identity);
 }
 
 /** Asks SES whether the domain verified. Pending domains are also checked every 10 minutes. */
 export async function checkDomain(project: string, domain: string): Promise<EmailDomain> {
-  const row = await domainRow(project, domain);
+  let row = await domainRow(project, domain);
   const identity = await aws("domain check", () => ses().getIdentity(row.domain));
+  if (identity && !identity.VerifiedForSendingStatus) row = await repairDns(row, identity);
   return toDomain(await saveCheck(row, identity), identity);
+}
+
+/**
+ * Not verified yet (or not any more): with MYBASE_DNS_TOKEN, puts back any of the records that are
+ * missing in Cloudflare (deleted by hand, a zone that wasn't in Cloudflare when the domain was
+ * added, DKIM tokens SES rotated). Records already there are kept; conflicts are reported.
+ */
+async function repairDns(row: DomainRow, identity: SesIdentity): Promise<DomainRow> {
+  const cf = dnsClient();
+  const tokens = identity.DkimAttributes?.Tokens ?? [];
+  if (!cf || !tokens.length) return row;
+  const wanted = domainRecords(row.domain, tokens, sesRegion()!);
+  const applied = await applyDns(row.domain, wanted, cf);
+  if (!applied.zoneId) return row;
+  const recordIds = [...new Set([...row.record_ids, ...applied.recordIds])];
+  if (applied.recordIds.length) log.info("email domain: dns records put back", { domain: row.domain, records: applied.recordIds.length });
+  const [updated]: DomainRow[] = await sql`
+    update mybase.email_domains set dns = 'cloudflare', zone_id = ${applied.zoneId}, records = ${JSON.stringify(applied.records)}::text::jsonb,
+      record_ids = ${JSON.stringify(recordIds)}::text::jsonb, error = ${applied.error}
+    where domain = ${row.domain} returning *`;
+  return updated ?? row;
 }
 
 const GIVE_UP_MS = 72 * 3_600_000;
@@ -331,11 +362,22 @@ async function requireVerifiedFrom(project: string, from: string) {
   }
 }
 
-async function recheckPending() {
-  const rows: DomainRow[] = await sql`select * from mybase.email_domains where status = 'pending' order by checked_at nulls first limit 20`;
-  for (const row of rows) {
+/**
+ * Every 10 minutes: pending domains, plus verified/failed ones not checked for a day, so the
+ * dashboard notices when SES stops treating a domain as verified (records removed, identity
+ * deleted in the console) instead of showing "verified" while sends fail. Records missing from
+ * Cloudflare are put back (repairDns).
+ */
+async function recheckDomains() {
+  const rows: DomainRow[] = await sql`
+    select * from mybase.email_domains
+    where status = 'pending' or checked_at is null or checked_at < now() - interval '1 day'
+    order by checked_at nulls first limit 20`;
+  for (let row of rows) {
     try {
-      await saveCheck(row, await ses().getIdentity(row.domain));
+      const identity = await ses().getIdentity(row.domain);
+      if (identity && !identity.VerifiedForSendingStatus && row.status !== "failed") row = await repairDns(row, identity);
+      await saveCheck(row, identity);
     } catch (err) {
       log.warn("email domain check failed", { err, domain: row.domain });
     }
@@ -758,8 +800,8 @@ export async function startEmail() {
   void setUpEvents((queueUrl) => startEventPoller(queueUrl));
   await startSender();
   const safe = (name: string, fn: () => Promise<void>) => () => void fn().catch((err) => log.warn(`email ${name} failed`, { err }));
-  timers = [setInterval(safe("domain checks", recheckPending), 10 * 60_000), setInterval(safe("prune", prune), 3_600_000)];
-  safe("domain checks", recheckPending)();
+  timers = [setInterval(safe("domain checks", recheckDomains), 10 * 60_000), setInterval(safe("prune", prune), 3_600_000)];
+  safe("domain checks", recheckDomains)();
   safe("prune", prune)();
   log.info("email started", { region: sesRegion() });
 }
