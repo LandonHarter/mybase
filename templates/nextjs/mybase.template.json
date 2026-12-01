@@ -1,0 +1,7 @@
+{
+  "description": "Next.js (App Router) + Prisma + Tailwind v4 + shadcn/ui",
+  "services": ["secrets"],
+  "links": { "database": "DATABASE_URL" },
+  "replace": ["package.json", "mybase.config.ts", "README.md", "app/layout.tsx", "app/page.tsx"],
+  "next": ["bun run db:push", "bun run dev"]
+}

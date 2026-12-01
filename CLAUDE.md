@@ -59,7 +59,7 @@ Build vs. reuse is decided **per service**: use a proven OSS container when it f
 | Postgres           | v1     | Official `postgres` + extensions (`docker/postgres.Dockerfile`) | Database + role per project; dashboard table editor, SQL editor, extensions, settings |
 | File storage       | v1     | Reuse Garage (`dxflrs/garage`), S3-compatible | Bucket + access key per project; `public/` prefix readable via the API |
 | Control plane API  | v1     | Custom (Bun/TS)         | Project registry and provisioning |
-| CLI                | v1     | Custom (Bun/TS)         | Published as `@mybase-dev/cli` + standalone binaries (`scripts/install.sh`). `--json`, exit codes, `--yes` required without a TTY; `context`, `docs`, `mcp`, `agent init` for agents; `server setup|status|update|restart|logs|tunnel|autostart` installs and runs the server, `server backup|restore|migrate` copies a whole instance (file or LAN) (wizard, `@clack/prompts`); `update` self-updates the binary from GitHub releases, then the local server; `update --edge [--ref]` runs the server on a master commit's `:sha-<7>` images + its compose.yml (`MYBASE_EDGE` in .env, `writeCompose` skips while set) |
+| CLI                | v1     | Custom (Bun/TS)         | Published as `@mybase-dev/cli` + standalone binaries (`scripts/install.sh`). `--json`, exit codes, `--yes` required without a TTY; `context`, `docs`, `mcp`, `agent init` for agents; `create <dir> -p <project>` scaffolds an app from a template (`templates/<name>` downloaded at the CLI's tag, `gh:owner/repo/path#ref`, or a local dir; `mybase.template.json` lists services/links/placeholders), links its keys into a secrets env, runs agent init, git init, install; `server setup|status|update|restart|logs|tunnel|autostart` installs and runs the server, `server backup|restore|migrate` copies a whole instance (file or LAN) (wizard, `@clack/prompts`); `update` self-updates the binary from GitHub releases, then the local server; `update --edge [--ref]` runs the server on a master commit's `:sha-<7>` images + its compose.yml (`MYBASE_EDGE` in .env, `writeCompose` skips while set) |
 | Dashboard          | v1     | Custom (React + shadcn/ui) | Design standard in `DESIGN.md` |
 | Cron               | v1     | Custom (scheduler in the API, `croner`) | Optional service. POSTs a signed request to a URL on a schedule; run history, retries, jobs from code (`mybase cron sync`); one-off tasks scheduled from app code |
 | Analytics          | v1     | Custom (ingest + reports in the API) | Optional service. Page views, routes, referrers, countries, browsers, custom events, errors; cookieless; dashboard page with charts; script tag at `/analytics.js` |
@@ -156,6 +156,8 @@ packages/shared  shared types + constants (@mybase/shared)
 packages/sdk     @mybase-dev/sdk, published to npm for apps (zero deps). The API imports its signing code
 docs/            platform docs, incl. security-best-practices.md (keep it and each service doc's `## Security` section current) (frontmatter: title, summary, section, order; `{{MYBASE_URL}}` placeholder; end
                  with "Agent notes"). docs/cli.md is generated: `bun scripts/gen-cli-docs.ts` (a test checks it)
+templates/       app templates for `mybase create` (not workspaces): nextjs = Next.js + Prisma 7 + Tailwind v4 + shadcn/ui.
+                 Real runnable apps; `{{PROJECT}}`/`{{APP_NAME}}` only in files listed in mybase.template.json
 scripts/         dev.ts, gen-cli-docs.ts, install.sh (CLI binary installer)
 docker/          Dockerfile (control-plane image), postgres.Dockerfile (Postgres + extensions),
                  compose.yml (end users), compose.dev.yml (dev Postgres + Garage)
@@ -253,6 +255,7 @@ bun run cli server setup [--dir ~/mybase] # install wizard; then: server status|
 bun run cli server backup [--encrypt]     # whole instance → .mbk; server restore <file>; server migrate receive | send <host> --code <c>
 bun run cli server logs [api|db|…] [--level warn] [--since 10m]   # live container logs (API JSON pretty-printed); --no-follow, --json
 bun run cli doctor [<project>]           # security advisor; audit [--action auth --since 24h] [--follow]; alerts add|test|rule
+bun run cli create <dir> -p <project> [--create] [--template nextjs|gh:o/r/path#ref|./dir]   # new app from a template
 bun run cli context <project> [--json]   # project at a glance for agents (no secrets)
 bun run cli docs [<slug> | --search "<q>"]
 bun run cli mcp                          # MCP setup snippets; agent init [--project p] [--key] writes AGENTS.md, skill, .mcp.json

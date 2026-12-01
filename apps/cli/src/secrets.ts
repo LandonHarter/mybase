@@ -100,7 +100,7 @@ function readParams(args: string[]): Record<string, string> | undefined {
  * POSTs a link, asking about what the server refuses without consent: replacing literal values
  * (409 "already set") and rotating credentials it doesn't hold yet (409 "doesn't hold").
  */
-async function postLink(project: string, env: string, body: LinkServicesRequest, yes: boolean): Promise<LinkServicesResponse> {
+export async function postLink(project: string, env: string, body: LinkServicesRequest, yes: boolean): Promise<LinkServicesResponse> {
   const path = `${base(project)}/envs/${encodeURIComponent(env)}/links`;
   if (yes) Object.assign(body, { replace: true, rotateMissing: true });
   for (let attempt = 0; attempt < 3; attempt++) {

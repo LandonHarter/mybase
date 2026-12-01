@@ -118,20 +118,31 @@ async function createAgentKey(c: ProjectContext): Promise<CreateApiTokenResponse
   });
 }
 
-export async function agent(sub: string, args: string[]): Promise<boolean> {
-  if (sub !== "init") return false;
-  const { flags } = parseArgs(args);
-  const dir = resolve(flagString(flags, "dir") ?? ".");
-  const c = await getContext(await chooseProject(flagString(flags, "project"), dir));
+export interface AgentInitOptions {
+  agentsMd?: boolean;
+  skill?: boolean;
+  mcp?: boolean;
+  key?: boolean;
+}
+
+export interface AgentInitResult {
+  project: string;
+  url: string;
+  written: string[];
+  key: CreateApiTokenResponse | null;
+  notes: string[];
+}
+
+export async function agentInit(dir: string, project: string, options: AgentInitOptions = {}): Promise<AgentInitResult> {
+  const c = await getContext(project);
   const written: string[] = [];
   const notes: string[] = [];
 
-  if (!flags.has("no-agents-md")) {
+  if (options.agentsMd !== false) {
     const section = agentsSection(c);
     const agentsPath = join(dir, "AGENTS.md");
     await writeText(agentsPath, upsertSection((await readText(agentsPath)) ?? "", section));
     written.push("AGENTS.md");
-    // Claude Code reads CLAUDE.md, not AGENTS.md: keep a copy there when the repo has one.
     const claudePath = join(dir, "CLAUDE.md");
     const claude = await readText(claudePath);
     if (claude !== null && !claude.includes("@AGENTS.md")) {
@@ -140,12 +151,12 @@ export async function agent(sub: string, args: string[]): Promise<boolean> {
     }
   }
 
-  if (!flags.has("no-skill")) {
+  if (options.skill !== false) {
     await writeText(join(dir, ".claude/skills/mybase/SKILL.md"), skill(c));
     written.push(".claude/skills/mybase/SKILL.md");
   }
 
-  if (!flags.has("no-mcp")) {
+  if (options.mcp !== false) {
     const mcpPath = join(dir, ".mcp.json");
     const existing = await readText(mcpPath);
     let config: { mcpServers?: Record<string, unknown> };
@@ -160,7 +171,7 @@ export async function agent(sub: string, args: string[]): Promise<boolean> {
   }
 
   let key: CreateApiTokenResponse | null = null;
-  if (flags.has("key")) {
+  if (options.key) {
     key = await createAgentKey(c);
     if (await gitIgnores(dir, ".env.local")) {
       const envPath = join(dir, ".env.local");
@@ -172,14 +183,29 @@ export async function agent(sub: string, args: string[]): Promise<boolean> {
     } else {
       notes.push(`.env.local isn't ignored by git, so the key wasn't written. Set it yourself:\n  MYBASE_API_KEY=${key.token}`);
     }
-  } else if (!flags.has("no-mcp")) {
+  } else if (options.mcp !== false) {
     notes.push(`The MCP entry reads MYBASE_API_KEY from the environment. Make one with: mybase agent init --key (or mybase token create)`);
   }
 
-  print({ project: c.project, url: c.apiUrl, written, key: key ? { id: key.id, name: key.name, permissions: key.permissions, projects: key.projects } : null, notes }, () => {
-    console.log(`Set up agents for project "${c.project}" (${c.apiUrl}):`);
+  return { project: c.project, url: c.apiUrl, written, key, notes };
+}
+
+export async function agent(sub: string, args: string[]): Promise<boolean> {
+  if (sub !== "init") return false;
+  const { flags } = parseArgs(args);
+  const dir = resolve(flagString(flags, "dir") ?? ".");
+  const project = await chooseProject(flagString(flags, "project"), dir);
+  const { written, key, notes, url } = await agentInit(dir, project, {
+    agentsMd: !flags.has("no-agents-md"),
+    skill: !flags.has("no-skill"),
+    mcp: !flags.has("no-mcp"),
+    key: flags.has("key"),
+  });
+
+  print({ project, url, written, key: key ? { id: key.id, name: key.name, permissions: key.permissions, projects: key.projects } : null, notes }, () => {
+    console.log(`Set up agents for project "${project}" (${url}):`);
     for (const w of written) console.log(`  wrote ${w}`);
-    if (key) console.log(`  key "${key.name}": ${key.permissions.join(",")} on ${c.project}`);
+    if (key) console.log(`  key "${key.name}": ${key.permissions.join(",")} on ${project}`);
     for (const n of notes) console.log(`\n${n}`);
   });
   return true;

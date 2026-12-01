@@ -9,6 +9,7 @@ import { auth, authUsage } from "./auth";
 import { cache, cacheUsage } from "./cache";
 import { captcha, captchaUsage } from "./captcha";
 import { context, contextUsage } from "./context";
+import { create, createUsage } from "./create";
 import { confirm, CliError, jsonMode, ownArgs, print, usageError } from "./output";
 import { cron, cronUsage, need } from "./cron";
 import { docs, docsUsage } from "./docs";
@@ -45,6 +46,7 @@ export const USAGE: Record<string, string> = {
   update: updateUsage,
   token: tokenUsage,
   project: projectUsage,
+  create: createUsage,
   context: contextUsage,
   doctor: doctorUsage,
   audit: auditUsage,
@@ -100,6 +102,7 @@ async function main(args: string[]) {
   if (command === "context" && (await context(args.slice(1)))) return;
   if (command === "mcp" && (await mcp(args.slice(1)))) return;
   if (command === "agent" && sub && (await agent(sub, rest))) return;
+  if (command === "create") return create(args.slice(1));
   if (command === "run") return run(args.slice(1));
   if (command === "update") return update(args.slice(1));
   if (command === "doctor") return doctor(args.slice(1));

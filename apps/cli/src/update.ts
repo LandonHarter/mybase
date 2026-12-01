@@ -17,7 +17,7 @@ export const updateUsage = `  update [--version <v>] [--cli] [--yes]
                                  Run the server on the newest master commit's images and compose.yml
                                  (no release needed; the CLI stays). A plain \`update\` switches back`;
 
-const REPO = "landonharter/mybase";
+export const REPO = "landonharter/mybase";
 const GHCR = "ghcr.io/landonharter";
 /** Images docker.yml tags `sha-<7>` on every master push. Sandbox images follow MYBASE_IMAGE's tag on their own. */
 const EDGE_IMAGES = { MYBASE_IMAGE: "mybase", MYBASE_HOSTING_WORKER_IMAGE: "mybase-hosting-worker" } as const;

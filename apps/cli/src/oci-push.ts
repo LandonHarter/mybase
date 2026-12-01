@@ -16,10 +16,10 @@ export interface TarEntry {
   size: number;
 }
 
-const text = (b: Uint8Array) => new TextDecoder().decode(b).replace(/\0.*$/s, "");
+export const text = (b: Uint8Array) => new TextDecoder().decode(b).replace(/\0.*$/s, "");
 
 /** Octal, or GNU base-256 for sizes over 8 GB. */
-function tarSize(field: Uint8Array): number {
+export function tarSize(field: Uint8Array): number {
   if (field[0]! & 0x80) {
     let n = 0;
     for (let i = 1; i < field.length; i++) n = n * 256 + field[i]!;

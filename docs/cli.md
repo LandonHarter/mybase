@@ -109,6 +109,21 @@ project list                   List projects
 project delete <name> [--yes]  Delete a project, its database, and all its files
 ```
 
+## create
+
+```
+create <dir> [-p <project>] [--template nextjs | gh:<owner>/<repo>[/path][#ref] | <local dir>]
+                               Start an app from a template, wired to a project: turns on the
+                               services it needs, links DATABASE_URL into a secrets env, saves the
+                               directory setup for `mybase run`, writes agent files (agent init),
+                               runs git init, and installs dependencies. Default template: nextjs
+                               (Next.js + Prisma + Tailwind + shadcn/ui), at this CLI's version
+  [--create]                   Create the project if it doesn't exist (asked in a terminal)
+  [-e <env>]                   Secrets env to link and use (default dev)
+  [--key]                      Also make a project-limited API key for agents (.env.local)
+  [--no-link] [--no-agent] [--no-git] [--no-install]  Skip those steps
+```
+
 ## Project context
 
 ```
